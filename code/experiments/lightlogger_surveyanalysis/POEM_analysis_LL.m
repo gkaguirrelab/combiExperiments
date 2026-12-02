@@ -4,7 +4,7 @@ poemDir = fullfile(tbLocateProject('poemAnalysis'));
 addpath(genpath(poemDir));
 
 % change path name
-spreadsheet = '/Users/jmatin/Library/CloudStorage/Box-Box/FLIC_protected/Scripted Indoor Outdoor/RawSurveyResponses/POEM_v3.3 -- CHYPS_November 13, 2026_07.17.xlsx';
+spreadsheet = '/Users/samanthamontoya/Downloads/POEM_v3.1_November 19, 2026_11.36.xlsx';
 T = poemAnalysis_preProcess_v3(spreadsheet);
 
 poemAnalysis_classify_v3(T)

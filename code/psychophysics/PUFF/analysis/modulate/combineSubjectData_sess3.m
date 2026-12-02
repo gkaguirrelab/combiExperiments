@@ -1,5 +1,5 @@
 clear
-
+rng(0); % same seed so the numbers come out the same every time
 % Define the list of subjects.
 subjects = {'BLNK_1001','BLNK_1002','BLNK_1005','BLNK_1006','BLNK_1008',...
     'BLNK_1009','BLNK_1011','BLNK_1012','BLNK_1013','BLNK_1014'};

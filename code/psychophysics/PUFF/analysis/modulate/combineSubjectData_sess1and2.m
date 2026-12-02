@@ -1,5 +1,6 @@
 
 clear
+rng(0); % Fix random number generator seed for reproducibility
 
 % Define the list of subjects. Data from subject BLNK_1010 was excluded
 % post-hoc due to constant movement during recordings, which caused more
