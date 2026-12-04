@@ -1,4 +1,4 @@
-
+ 
 % Define the calibration files
 calSubDir = 'PUFF';
 calFileName = 'CombiLED-B_split3mm_lightPuff_ND0.mat';
@@ -16,7 +16,7 @@ obj.setGamma(cal.processedData.gammaTable);
 
 % Define the FM fundamental
 obj.setWaveformIndex(1);
-obj.setFrequency(24);
+obj.setFrequency(16);
 obj.setContrast(1);
 
 % Define the AM envelope
