@@ -44,6 +44,7 @@ for ii = 1:size(meanAmp, 2)
     end
 end
 set(gca, 'XTickLabel', directionLabels);
+ylim([-0.1, 0.2])
 xlabel('Direction');
 ylabel('Proportion ∆ eye closure');
 title('Across subject average response');
