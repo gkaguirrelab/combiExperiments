@@ -29,13 +29,20 @@ whichSequence = 1;
 contrastLevels = [0.0375,0.075,0.15,0.30,0.6];
 nLevels = length(contrastLevels);
 
-% Define how we handle the time series. We will treat the first second of
-% the measurement the initial dark period; the subsequent frames of the 30
-% second measurement are the period with the light stimulus.
+% Define how we handle the time series.
+% Initial dark period: 0s to 1s (frames 1:fps); stimulus onset at frame fps+1
+% Dazzle window: stimulus onset to +5s after onset (fps+1 : fps*6)
+% Sustained window: +5s after onset to end of trial (fps*6+1 : fps*30-1)
 fps = 180;
 allFrameRange = 1:fps*30-1;
 startFrameRange = 1:fps;
 dataFrameRange = fps+1:fps*30-1;
+dazzleFrameRange = fps+1:fps*6;
+sustainedFrameRange = fps*6+1:fps*30-1;
+
+% Start frame for the time-course plot (260; we think this is Geoff's guess
+% as to when the stimulus started)
+timeCourseStartFrame = 260;
 
 % Get the path to the data files
 dropboxBaseDir = getpref('combiExperiments','dropboxBaseDir');
@@ -106,8 +113,9 @@ fprintf('    with a range of %2.2f to %2.2f\n',min(proportionDetectBySub),max(pr
 %% LOAD AND PROCESS %%
 %%%%%%%%%%%%%%%%%%%%%%
 
-% Pre-allocate the parameter tracking matrix
+% Pre-allocate the parameter tracking matrices (sustained +5s to end, dazzle onset to +5s)
 subjectFitParams = nan(length(subjectIDs), 2);
+dazzleFitParams = nan(length(subjectIDs), 2);
 
 % Loop over the data files
 for subIdx = 1:length(subjectIDs)
@@ -176,7 +184,6 @@ for subIdx = 1:length(subjectIDs)
             '_direction-' direction '_sequence-%d' ...
             '_contrast-%2.2f_trial-%03d_side-R_eye_features.mat'],...
             whichSequence, contrastLevel, trialIdx);
-        fullPath = fullfile(dataDir, subjectID, fileName);
 
         % Load the data
         load(fullfile(dataDir,fileName));
@@ -221,50 +228,62 @@ for subIdx = 1:length(subjectIDs)
     widthVal = openVal - closedVal;
 
     % For each trial, convert the data vector to proportion closure, and
-    % then obtain the mean closure during the light pulse period
+    % compute mean closure for dazzle (onset to +5s) and sustained (+5s to end)
     for ll = 1:length(contrastLevels)
-        tmpCloseVals = [];
+        tmpSustainedCloseVals = nan(1,contrastCounter(ll));
+        tmpDazzleCloseVals = nan(1,contrastCounter(ll));
         for rr = 1:contrastCounter(ll)
             vec = squeeze(dataVecsPalp(subIdx,ll,rr,:));
             goodIdx = ~isnan(vec);
             dataVecsAdj(subIdx,ll,rr,goodIdx) = 1 - (vec(goodIdx)-closedVal) / widthVal;
-            tmpCloseVals(rr) = mean(squeeze(dataVecsAdj(subIdx,ll,rr,dataFrameRange)),'omitmissing');
+
+            adjVec = squeeze(dataVecsAdj(subIdx,ll,rr,:));
+            tmpSustainedCloseVals(rr) = mean(adjVec(sustainedFrameRange),'omitmissing');
+            tmpDazzleCloseVals(rr) = mean(adjVec(dazzleFrameRange),'omitmissing');
         end
 
-        % Obtain the mean and SEM of closure for each light level for this
-        % subject. Also identify the trial with the closest to mean eye
-        % closure
-        palpCloseMean(subIdx,ll) = mean(tmpCloseVals,2);
-        [~,exampleTrialIdx(subIdx,ll)] = min(abs(tmpCloseVals - mean(tmpCloseVals)));
-        palpCloseSEM(subIdx,ll) = std(tmpCloseVals,[],2)/sqrt(contrastCounter(ll));
+        % Sustained (+5s from onset to end) mean and SEM per subject and light level
+        palpCloseMean(subIdx,ll) = mean(tmpSustainedCloseVals,'omitmissing');
+        [~,exampleTrialIdx(subIdx,ll)] = min(abs(tmpSustainedCloseVals - palpCloseMean(subIdx,ll)));
+        palpCloseSEM(subIdx,ll) = std(tmpSustainedCloseVals,'omitmissing')/sqrt(sum(~isnan(tmpSustainedCloseVals)));
+
+        % Dazzle (onset to +5s) mean and SEM per subject and light level
+        dazzleCloseMean(subIdx,ll) = mean(tmpDazzleCloseVals,'omitmissing');
+        dazzleCloseSEM(subIdx,ll) = std(tmpDazzleCloseVals,'omitmissing')/sqrt(sum(~isnan(tmpDazzleCloseVals)));
     end
 
     if plotSubjectTimeSeriesFlag
         figure
         for ll = 1:5
             subplot(2,3,ll)
-            % Plot the trial with the closest to the mean eye closure
             plot(t(allFrameRange),1-squeeze(dataVecsAdj(subIdx,ll,exampleTrialIdx(subIdx,ll),allFrameRange)),'-','Color',[0.5 0.5 0.5])
             hold on
-            %plot line showing where dark baseline ended.
             xline(200/fps, '--r');
             ylim([0,1]);
             ylabel('Proportion open');
             xlabel('time [secs]');
         end
-
         drawnow
     end
-    % Use this subject's specific maxLux to compute temporary illuminance levels for the fit
+
+    % Subject-specific illuminance levels for threshold fits
     subIlluminanceLevels = contrastLevels * maxLuxBySub_lightLevel(subIdx);
-    
-    myObjRecalc = @(p_temp) norm(palpCloseMean(subIdx,~isnan(palpCloseMean(subIdx,:))) - ...
-        mySigFit(log10(subIlluminanceLevels(~isnan(palpCloseMean(subIdx,:)))), p_temp));
-    p_recalc = fmincon(myObjRecalc,[1 3],[],[],[],[],[],[],[],optsFmincon);
-    
-    % Store it in a persistent variable that won't be cleared at the end
-    subjectFitParams(subIdx,1) = p_recalc(1); % 50% Threshold
-    subjectFitParams(subIdx,2) = p_recalc(2); % Slope
+
+    % Sustained (+5s from onset to end) threshold fit for this subject
+    validSust = ~isnan(palpCloseMean(subIdx,:));
+    myObjRecalcSust = @(p_temp) norm(palpCloseMean(subIdx,validSust) - ...
+        mySigFit(log10(subIlluminanceLevels(validSust)), p_temp));
+    p_recalc_sust = fmincon(myObjRecalcSust,[1 3],[],[],[],[],[],[],[],optsFmincon);
+    subjectFitParams(subIdx,1) = p_recalc_sust(1); % 50% Threshold (log10 lux)
+    subjectFitParams(subIdx,2) = p_recalc_sust(2); % Slope
+
+    % Dazzle (onset to +5s) threshold fit for this subject
+    validDazz = ~isnan(dazzleCloseMean(subIdx,:));
+    myObjRecalcDazz = @(p_temp) norm(dazzleCloseMean(subIdx,validDazz) - ...
+        mySigFit(log10(subIlluminanceLevels(validDazz)), p_temp));
+    p_recalc_dazz = fmincon(myObjRecalcDazz,[1 3],[],[],[],[],[],[],[],optsFmincon);
+    dazzleFitParams(subIdx,1) = p_recalc_dazz(1); % 50% Threshold (log10 lux)
+    dazzleFitParams(subIdx,2) = p_recalc_dazz(2); % Slope
 
 end
 
@@ -276,6 +295,9 @@ illuminanceLevels = contrastLevels * mean(maxLuxBySub_lightLevel);
 % modulate experiment
 bgLuxMean_modulate = mean(bgLuxBySub_modulate,'omitmissing');
 
+% Order subjects numerically (1 through N) for individual tiled plots
+subjectPlotOrder = 1:length(subjectIDs);
+
 
 
 %%%%%%%%%%%%%
@@ -283,20 +305,17 @@ bgLuxMean_modulate = mean(bgLuxBySub_modulate,'omitmissing');
 %%%%%%%%%%%%%
 
 
-%% The average across-subject response function with a sigmoid fit
+%% 1. Sustained (+5s from onset to end) average across-subject response function with sigmoid fit
 figure('Position', [100 100 300 300])
 
-% Get the mean and SEM across subjects
-meanData = mean(palpCloseMean);
-semData = std(palpCloseMean)/sqrt(size(palpCloseMean,1));
+meanData = mean(palpCloseMean,'omitmissing');
+semData = std(palpCloseMean,'omitmissing')./sqrt(sum(~isnan(palpCloseMean),1));
 
-% Fit the sigmoid function
 myObj = @(p) norm(meanData - mySigFit(log10(illuminanceLevels),p));
 p = fmincon(myObj,[1 3],[],[],[],[],[],[],[],optsFmincon);
 
-fprintf('Group 50%% Threshold: %.4f log10 lux (%.2f lux)\n\n', p(1), 10^p(1));
+fprintf('Sustained (+5s from onset to end) Group 50%% Threshold: %.2f lux (%.4f log10 lux)\n\n', 10^p(1), p(1));
 
-% plot the error bars
 for ii = 1:length(illuminanceLevels)
     plot([log10(illuminanceLevels(ii)), log10(illuminanceLevels(ii))],...
         [meanData(ii)-2*semData(ii), meanData(ii)+2*semData(ii)],...
@@ -304,15 +323,11 @@ for ii = 1:length(illuminanceLevels)
     hold on
 end
 
-% Add the fit
 xFit = 0:0.1:6;
 yFit = mySigFit(xFit,p);
 plot(xFit,yFit,'Color',[0.5 0.5 0.5],'LineWidth',1);
-
-% Add the data points
 plot(log10(illuminanceLevels),meanData,'.k','MarkerSize',25);
 
-% Clean up
 ylim([0 1]);
 box off
 set(gca, 'TickDir', 'out')
@@ -321,30 +336,29 @@ ylabel('Proportion eye closure');
 set(gca, 'XTick', [0 2 4 6])
 set(gca, 'YTick', [0 0.5 1])
 text(4,0.15,'±2SEM');
+title('Sustained (+5s to end) Group','Interpreter','none');
 
 
-%% Illustration of the modulate background on the group, light-level
-%% squint function
+%% 2. Illustration of the modulate background on the sustained squint function
 contrastToShow = 0.4;
 figure('Position', [100 100 300 300])
 plot(xFit,yFit,':','Color',[0.5,0.5,0.5],'LineWidth',1);
 hold on
-% Background
 xVal = log10(bgLuxMean_modulate);
 yVal = mySigFit(xVal,p);
 plot([xVal xVal],[0 yVal],'-','Color',[0.5 0.5 0.5],'LineWidth',1.5);
 plot([0 xVal],[yVal yVal],'-','Color',[0.5 0.5 0.5],'LineWidth',1.5);
-% Positive arm
+
 xVal = log10(bgLuxMean_modulate*(1+contrastToShow));
 yVal = mySigFit(xVal,p);
 plot([xVal xVal],[0 yVal],'--k','LineWidth',1);
 plot([0 xVal],[yVal yVal],'--k','LineWidth',1);
-% Negative arm
+
 xVal = log10(bgLuxMean_modulate*(1-contrastToShow));
 yVal = mySigFit(xVal,p);
 plot([xVal xVal],[0 yVal],'--r','LineWidth',1);
 plot([0 xVal],[yVal yVal],'--r','LineWidth',1);
-% Clean up
+
 ylim([0 1]);
 box off
 set(gca, 'TickDir', 'out')
@@ -354,35 +368,29 @@ set(gca, 'XTick', [0 2 4 6])
 set(gca, 'YTick', [0 0.5 1])
 
 
-%% The per-subject response function with a sigmoid fit
+%% 3. Sustained (+5s from onset to end) per-subject response function with sigmoid fit
 figure('Position', [100 100 900 700])
 tiledlayout(3,4,'TileSpacing','compact');
 
-% Order the subjects by the steepness of their response functions
-subjectPlotOrder = [3    10     7     4     9     1     5     6     8     2];
+pSubSust = nan(length(subjectIDs), 2);
 
-% Loop through the subjects
 for ss = 1:length(subjectPlotOrder)
-
-    % this subject
     subIdx = subjectPlotOrder(ss);
     nexttile(ss);
 
-    % Set up the sigmoid fit process
-    myObj = @(p) norm(palpCloseMean(subIdx,~isnan(palpCloseMean(subIdx,:))) - ...
-        mySigFit(log10(illuminanceLevels(~isnan(palpCloseMean(subIdx,:)))), p));
-    p(subIdx,:) = fmincon(myObj,[1 3],[],[],[],[],[],[],[],optsFmincon);
+    validIdx = ~isnan(palpCloseMean(subIdx,:));
+    myObj = @(p_sub) norm(palpCloseMean(subIdx,validIdx) - ...
+        mySigFit(log10(illuminanceLevels(validIdx)), p_sub));
+    pSubSust(subIdx,:) = fmincon(myObj,[1 3],[],[],[],[],[],[],[],optsFmincon);
 
-    % Plot
     for ii = 1:length(illuminanceLevels)
         plot([log10(illuminanceLevels(ii)), log10(illuminanceLevels(ii))],...
             [palpCloseMean(subIdx,ii)-2*palpCloseSEM(subIdx,ii), palpCloseMean(subIdx,ii)+2*palpCloseSEM(subIdx,ii)],...
             '-','Color',[0.5 0.5 0.5],'LineWidth',1.5);
         hold on
     end
-    xFit = 0:0.1:6;
-    yFit = mySigFit(xFit,p(subIdx,:));
-    plot(xFit,yFit,'-r');
+    yFitSub = mySigFit(xFit,pSubSust(subIdx,:));
+    plot(xFit,yFitSub,'-r');
     plot(log10(illuminanceLevels),palpCloseMean(subIdx,:),'.k','MarkerSize',10);
     ylim([0 1]);
     box off
@@ -402,12 +410,90 @@ for ss = 1:length(subjectPlotOrder)
     end
     title(subjectIDs{subIdx},'Interpreter','none');
 end
+sgtitle('Sustained (+5s to end) Per-Subject Thresholds','Interpreter','none');
 
 
-%% Time-course of eye closure across subjects
+%% 4. Dazzle (onset to +5s) average across-subject response function with sigmoid fit
+figure('Position', [100 100 300 300])
+
+dazzleMeanData = mean(dazzleCloseMean,'omitmissing');
+dazzleSemData = std(dazzleCloseMean,'omitmissing')./sqrt(sum(~isnan(dazzleCloseMean),1));
+
+myObjDazz = @(p_d) norm(dazzleMeanData - mySigFit(log10(illuminanceLevels),p_d));
+pDazzGroup = fmincon(myObjDazz,[1 3],[],[],[],[],[],[],[],optsFmincon);
+
+fprintf('Dazzle (onset to +5s) Group 50%% Threshold: %.2f lux (%.4f log10 lux)\n\n', 10^pDazzGroup(1), pDazzGroup(1));
+
+for ii = 1:length(illuminanceLevels)
+    plot([log10(illuminanceLevels(ii)), log10(illuminanceLevels(ii))],...
+        [dazzleMeanData(ii)-2*dazzleSemData(ii), dazzleMeanData(ii)+2*dazzleSemData(ii)],...
+        '-','Color',[0.5 0.5 0.5],'LineWidth',3);
+    hold on
+end
+
+yFitDazzGroup = mySigFit(xFit,pDazzGroup);
+plot(xFit,yFitDazzGroup,'Color',[0.5 0.5 0.5],'LineWidth',1);
+plot(log10(illuminanceLevels),dazzleMeanData,'.k','MarkerSize',25);
+
+ylim([0 1]);
+box off
+set(gca, 'TickDir', 'out')
+xlabel('log_1_0 lux');
+ylabel('Proportion eye closure');
+set(gca, 'XTick', [0 2 4 6])
+set(gca, 'YTick', [0 0.5 1])
+text(4,0.15,'±2SEM');
+title('Dazzle (onset to +5s) Group','Interpreter','none');
+
+
+%% 5. Dazzle (onset to +5s) per-subject response function with sigmoid fit
+figure('Position', [100 100 900 700])
+tiledlayout(3,4,'TileSpacing','compact');
+
+pSubDazz = nan(length(subjectIDs), 2);
+
+for ss = 1:length(subjectPlotOrder)
+    subIdx = subjectPlotOrder(ss);
+    nexttile(ss);
+
+    validIdx = ~isnan(dazzleCloseMean(subIdx,:));
+    myObjDazzSub = @(p_sub) norm(dazzleCloseMean(subIdx,validIdx) - ...
+        mySigFit(log10(illuminanceLevels(validIdx)), p_sub));
+    pSubDazz(subIdx,:) = fmincon(myObjDazzSub,[1 3],[],[],[],[],[],[],[],optsFmincon);
+
+    for ii = 1:length(illuminanceLevels)
+        plot([log10(illuminanceLevels(ii)), log10(illuminanceLevels(ii))],...
+            [dazzleCloseMean(subIdx,ii)-2*dazzleCloseSEM(subIdx,ii), dazzleCloseMean(subIdx,ii)+2*dazzleCloseSEM(subIdx,ii)],...
+            '-','Color',[0.5 0.5 0.5],'LineWidth',1.5);
+        hold on
+    end
+    yFitDazzSub = mySigFit(xFit,pSubDazz(subIdx,:));
+    plot(xFit,yFitDazzSub,'-r');
+    plot(log10(illuminanceLevels),dazzleCloseMean(subIdx,:),'.k','MarkerSize',10);
+    ylim([0 1]);
+    box off
+    axis square
+    set(gca, 'TickDir', 'out')
+    if ss == 1
+        xlabel('log_1_0 lux');
+        ylabel('Proportion closed');
+        set(gca, 'XTick', [0 2 4 6])
+        set(gca, 'YTick', [0 0.5 1])
+        text(4,0.15,'±2SEM');
+    else
+        set(gca, 'XTickLabel', [])
+        set(gca, 'YTickLabel', [])
+        set(gca,'xtick',[])
+        set(gca,'ytick',[])
+    end
+    title(subjectIDs{subIdx},'Interpreter','none');
+end
+sgtitle('Dazzle (onset to +5s) Per-Subject Thresholds','Interpreter','none');
+
+
+%% 6. Time-course of eye opening across subjects (with vertical line at 5s)
 figure('Position', [100 100 500 300])
 
-% Loop over illuminance levels
 for ll = 1:nLevels
     for ss = 1:length(subjectIDs)
         dataMatrix = squeeze(dataVecsAdj(ss,ll,:,:));
@@ -417,34 +503,43 @@ for ll = 1:nLevels
         dataSub(ss,:) = smoothdata(mean(dataMatrix,'omitmissing'),'movmedian',1);
     end
     yVec = 1-smoothdata(mean(dataSub,'omitmissing'),'movmedian',1);
-    yVec = yVec(260:5500);
-    xVec = t(260:5500)-t(260);
+    yVec = yVec(timeCourseStartFrame:5500);
+    xVec = t(timeCourseStartFrame:5500)-t(timeCourseStartFrame);
     t5idx = find(xVec>5,1);
     plot(xVec,yVec,'.','Color',[0.5 0.5 0.5]);
     hold on
-    myObj = @(p) norm(yVec(1:t5idx)-myExpFit(xVec(1:t5idx),p));
-    p = fmincon(myObj,[1 1 1],[],[],[],[],[],[],[],optsFmincon);
-    xFit = xVec(1):diff(xVec(1:2)):xVec(t5idx);
-    yExpFit = myExpFit(xFit,p);
-    plot(xFit,yExpFit,'-r','LineWidth',1.5);
+    myObjExp = @(p_exp) norm(yVec(1:t5idx)-myExpFit(xVec(1:t5idx),p_exp));
+    pExp = fmincon(myObjExp,[1 1 1],[],[],[],[],[],[],[],optsFmincon);
+    xFitExp = xVec(1):diff(xVec(1:2)):xVec(t5idx);
+    yExpFit = myExpFit(xFitExp,pExp);
+    plot(xFitExp,yExpFit,'-r','LineWidth',1.5);
     coef(ll,:) = polyfit(xVec(t5idx:end),yVec(t5idx:end),1);
-    yFit = polyval(coef(ll,:),xVec(t5idx:end));
-    yFit = yFit - yFit(1) + yExpFit(end);
-    plot(xVec(t5idx:end),yFit,'-r','LineWidth',1.5);
+    yFitLin = polyval(coef(ll,:),xVec(t5idx:end));
+    yFitLin = yFitLin - yFitLin(1) + yExpFit(end);
+    plot(xVec(t5idx:end),yFitLin,'-r','LineWidth',1.5);
 end
+xline(5, '--k', 'LineWidth', 1);
 ylim([0 1]);
 box off
 xlabel('Time [s]');
 ylabel('Proportion eye open');
 set(gca,'TickDir','out');
 set(gca,'YTick',[0 0.5 1]);
-%p=[];
 
-fprintf('\n--- Individual Participant Sigmoid Parameters ---\n');
-fprintf('%-12s | %-15s | %-10s\n', 'Subject ID', '50% Threshold', 'Slope');
-fprintf('-------------------------------------------------\n');
+fprintf('\n--- Individual Participant Sustained (+5s from onset to end) Sigmoid Parameters ---\n');
+fprintf('%-12s | %-18s | %-10s\n', 'Subject ID', '50% Threshold', 'Slope');
+fprintf('----------------------------------------------------\n');
 for ss = 1:length(subjectIDs)
-    fprintf('%-12s | %-15.4f | %-10.4f\n', subjectIDs{ss}, subjectFitParams(ss,1), subjectFitParams(ss,2));
+    threshLuxSust = 10 ^ subjectFitParams(ss,1);
+    fprintf('%-12s | %12.2f lux   | %-10.4f\n', subjectIDs{ss}, threshLuxSust, subjectFitParams(ss,2));
 end
-fprintf('-------------------------------------------------\n');
+fprintf('----------------------------------------------------\n');
 
+fprintf('\n--- Individual Participant Dazzle (onset to +5s) Sigmoid Parameters ---\n');
+fprintf('%-12s | %-18s | %-10s\n', 'Subject ID', '50% Threshold', 'Slope');
+fprintf('----------------------------------------------------\n');
+for ss = 1:length(subjectIDs)
+    threshLuxDazz = 10 ^ dazzleFitParams(ss,1);
+    fprintf('%-12s | %12.2f lux   | %-10.4f\n', subjectIDs{ss}, threshLuxDazz, dazzleFitParams(ss,2));
+end
+fprintf('----------------------------------------------------\n');
