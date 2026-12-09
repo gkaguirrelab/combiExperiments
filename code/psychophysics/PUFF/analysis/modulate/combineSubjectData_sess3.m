@@ -16,53 +16,70 @@ nTrials = 8;
 % Define plot properties
 directionColors = {[0 0 1],[1 0 0]};
 directionLineColors = {'b','r'};
-directionPhaseFlip = {true,false};
+directionPhaseFlip = {false,false};
 
-% Get the results from disk
-for ss = 1:length(subjects)
-    % To check the results for each subject, set makePlotFlag to true, and
-    % then uncomment the pause and close all steps below
-    results{ss} = processModulateVideos(subjects{ss},...
-        'directions',directions,...
-        'directionLabels',directionLabels,...
-        'phaseLabels',phaseLabels,...
-        'phases',phases,...
-        'contrastLabels',contrastLabels,...
-        'contrasts',contrasts,...
-        'nTrials',nTrials,...
+dropboxBaseDir = getpref('combiExperiments','dropboxBaseDir');
+projectName = 'PuffLight';
+experimentName = 'modulate';
+saveDir = fullfile(dropboxBaseDir,'BLNK_analysis',projectName,experimentName,'FitData');
+fitFilePath = fullfile(saveDir, 'fourierFitResultsSession3.mat');
+
+recomputeFits = false; % Set to true to force recalculation
+
+if exist(fitFilePath, 'file') && ~recomputeFits
+    fprintf('Loading existing Fourier fits from:\n  %s\n', fitFilePath);
+    loadedData = load(fitFilePath, 'fourierFitResults', 'subjects');
+    fourierFitResults = loadedData.fourierFitResults;
+else
+    fprintf('Computing Fourier fits and saving to:\n  %s\n', fitFilePath);
+    results = cell(1, length(subjects));
+    for ss = 1:length(subjects)
+        % To check the results for each subject, set makePlotFlag to true, and
+        % then uncomment the pause and close all steps below
+        results{ss} = processModulateVideos(subjects{ss},...
+            'directions',directions,...
+            'directionLabels',directionLabels,...
+            'phaseLabels',phaseLabels,...
+            'phases',phases,...
+            'contrastLabels',contrastLabels,...
+            'contrasts',contrasts,...
+            'nTrials',nTrials,...
+            'directionColors',directionColors,...
+            'makePlotFlag',false);
+        %{
+        pause
+        close all
+        %}
+    end
+
+    % Get the across-subject average results
+    avgResults = acrossSubjectAverage(results);
+
+    % Plot the across-subject average responses
+    plotAvgResponses(avgResults,...
+        'directionColors',directionColors)
+
+    % Get the individual subject fourier fits
+    fourierFitResults = obtainFourierResults(results);
+
+    % Plot a summary of the Fourier fits
+    plotSummaryPolar(fourierFitResults,...
         'directionColors',directionColors,...
-        'makePlotFlag',false);
-    %{
-    pause
-    close all
-    %}
+        'directionLineColors',directionLineColors,...
+        'directionPhaseFlip',directionPhaseFlip);
+
+    if ~exist(saveDir, 'dir')
+        mkdir(saveDir);
+    end
+    save(fitFilePath, 'fourierFitResults', 'subjects');
 end
-
-% Get the across-subject average results
-avgResults = acrossSubjectAverage(results);
-
-% Plot the across-subject average responses
-plotAvgResponses(avgResults,...
-    'directionColors',directionColors)
-
-% Get the individual subject fourier fits
-fourierFitResults = obtainFourierResults(results);
-
-% Plot a summary of the Fourier fits
-plotSummaryPolar(fourierFitResults,...
-    'directionColors',directionColors,...
-    'directionLineColors',directionLineColors,...
-    'directionPhaseFlip',directionPhaseFlip);
 
 % Plot correlated individual variation in photoreceptor responses
 plotIndividVariation(fourierFitResults,...
     'dirSets',{directionLabels([1,2])},...
     'contrastLabel',contrastLabels{1});
 
-% Save results
-dropboxBaseDir = getpref('combiExperiments','dropboxBaseDir');
-projectName = 'PuffLight';
-experimentName = 'modulate';
-saveDir = fullfile(dropboxBaseDir,'BLNK_analysis',projectName,experimentName,'FitData');
-
-save([saveDir, '/fourierFitResultsSession3.mat'], 'fourierFitResults', 'subjects');
+% Plot individual variation for L-M 
+PlotIndividualVarOneDir(fourierFitResults, ...
+    'directionLabel', directionLabels{2}, ...
+    'contrastLabel', contrastLabels{1});
